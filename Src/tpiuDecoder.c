@@ -196,7 +196,7 @@ void TPIUPump( struct TPIUDecoder *t, uint8_t *frame, int len,
     timersub( &nowTime, &t->lastPacket, &diffTime );
 
     /* If it excedes the keepalive time then it's not validly synced */
-    if ( ( diffTime.tv_sec > 0 ) || ( diffTime.tv_usec > TPIU_TIMEOUT_US ) )
+    if ( ( !t->keepSynced ) && ( ( diffTime.tv_sec > 0 ) || ( diffTime.tv_usec > TPIU_TIMEOUT_US ) ) )
     {
         if ( t->lastPacket.tv_sec )
         {

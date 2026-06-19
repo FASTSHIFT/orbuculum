@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <ctype.h>
+#include <errno.h>
 #include <assert.h>
 #ifdef WIN32
     #include <winsock2.h>
@@ -95,6 +96,7 @@ struct Options
     char *port;                                          /* Serial host connection */
     int speed;                                           /* Speed of serial link */
     bool useTPIU;                                        /* Are we using TPIU, and stripping TPIU frames? */
+    bool tpiuKeepSync;                                   /* Stay locked once synced (sparse-sync sources like STM32 SWO) */
     uint32_t dataSpeed;                                  /* Effective data speed (can be less than link speed!) */
     char *file;                                          /* File host connection */
     bool fileTerminate;                                  /* Terminate when file read isn't successful */
@@ -202,6 +204,13 @@ static int _setSerialConfig ( int f, speed_t speed )
     settings.c_cflag &= ~( CBAUD | CIBAUD );
     settings.c_cflag |= CS8 | CLOCAL; /* 8 bits */
     settings.c_oflag &= ~OPOST; /* raw output */
+
+    /* Blocking read: wait for at least 1 byte, no inter-byte timer. Without
+       this VMIN/VTIME may be 0/0, making read() return 0 immediately and
+       causing the feeder loop to spuriously reopen the port (seen with some
+       CDC-ACM adapters such as WCH CH343). */
+    settings.c_cc[VMIN]  = 1;
+    settings.c_cc[VTIME] = 0;
 
     settings.c_cflag |= BOTHER;
     settings.c_ispeed = speed;
@@ -366,6 +375,7 @@ void _printHelp( const char *const progName, struct RunTime *r )
     genericsFPrintf( stderr, "    -P, --pace:          <microseconds> delay in block of data transmission to clients" EOL );
     genericsFPrintf( stderr, "    -s, --server:        <Server>:<Port> to use" EOL );
     genericsFPrintf( stderr, "    -T, --tpiu:          Strip TPIU framing from input flows (mostly not relevant)" EOL );
+    genericsFPrintf( stderr, "    -N, --tpiu-keep-sync: Stay TPIU-locked once synced (for sparse-sync sources e.g. STM32 SWO)" EOL );
     genericsFPrintf( stderr, "    -t, --tag:           <stream,stream....> Legacy TPIU streams to decode and route (Default %s)" EOL, r->options->channelList );
     genericsFPrintf( stderr, "    -v, --verbose:       <level> Verbose mode 0(errors)..3(debug)" EOL );
     genericsFPrintf( stderr, "    -V, --version:       Print version, connected usb devices, and exit" EOL );
@@ -410,6 +420,7 @@ static struct option _longOptions[] =
     {"pace", required_argument, NULL, 'P'},
     {"server", required_argument, NULL, 's'},
     {"tpiu", required_argument, NULL, 'T'},
+    {"tpiu-keep-sync", no_argument, NULL, 'N'},
     {"tag", required_argument, NULL, 't'},
     {"verbose", required_argument, NULL, 'v'},
     {"version", no_argument, NULL, 'V'},
@@ -422,7 +433,7 @@ bool _processOptions( int argc, char *argv[], struct RunTime *r )
     int c, optionIndex = 0;
 #define DELIMITER ','
 
-    while ( ( c = getopt_long ( argc, argv, "a:Ef:hVl:m:Mn:o:O:p:P:s:Tt:v:", _longOptions, &optionIndex ) ) != -1 )
+    while ( ( c = getopt_long ( argc, argv, "a:Ef:hVl:m:Mn:No:O:p:P:s:Tt:v:", _longOptions, &optionIndex ) ) != -1 )
         switch ( c )
         {
             // ------------------------------------
@@ -558,6 +569,11 @@ bool _processOptions( int argc, char *argv[], struct RunTime *r )
             // ------------------------------------
             case 'T':
                 r->options->useTPIU = true;
+                break;
+
+            // ------------------------------------
+            case 'N':
+                r->options->tpiuKeepSync = true;
                 break;
 
             // ------------------------------------
@@ -1408,12 +1424,26 @@ static int _serialFeeder( struct RunTime *r )
 
         while ( !r->ending )
         {
-            if ( ( rxBlock->fillLevel = read( r->f, rxBlock->buffer, USB_TRANSFER_SIZE ) ) <= 0 )
+            rxBlock->fillLevel = read( r->f, rxBlock->buffer, USB_TRANSFER_SIZE );
+
+            if ( rxBlock->fillLevel > 0 )
+            {
+                _handleBlock( r, rxBlock->fillLevel, rxBlock->buffer );
+                continue;
+            }
+
+            /* read()==0 or EAGAIN/EINTR are transient (common with some
+               CDC-ACM adapters); keep the port open and retry rather than
+               tearing down and reopening (which loses TPIU sync). */
+            if ( ( rxBlock->fillLevel < 0 ) && ( errno != EAGAIN ) && ( errno != EINTR ) && ( errno != EWOULDBLOCK ) )
             {
                 break;
             }
 
-            _handleBlock( r, rxBlock->fillLevel, rxBlock->buffer );
+            if ( rxBlock->fillLevel == 0 )
+            {
+                usleep( 1000 );
+            }
         }
 
         r->conn = false;
@@ -1523,6 +1553,7 @@ int main( int argc, char *argv[] )
     if ( _r.options->useTPIU )
     {
         TPIUDecoderInit( &_r.t );
+        _r.t.keepSynced = _r.options->tpiuKeepSync;
     }
 
     OFLOWInit( &_r.oflow );

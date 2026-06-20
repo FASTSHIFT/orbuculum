@@ -668,6 +668,35 @@ static void _traceReport( enum verbLevel l, const char *fmt, ... )
 /* Debug reporting stream */
 
 {
+    /* DIAG (artix7-port): if ORBMORTEM_TRACELOG is set, mirror every trace
+     * report to that file regardless of TUI/withDebugText. Lets us capture the
+     * decoder's internal address/flow stream (e.g. "Commanded CPU Address
+     * change") without scraping ncurses. Non-invasive: off unless env set. */
+    static FILE *_diagfp = NULL;
+    static int _diaginit = 0;
+
+    if ( !_diaginit )
+    {
+        _diaginit = 1;
+        const char *p = getenv( "ORBMORTEM_TRACELOG" );
+
+        if ( p )
+        {
+            _diagfp = fopen( p, "w" );
+        }
+    }
+
+    if ( _diagfp )
+    {
+        static char dop[SCRATCH_STRING_LEN];
+        va_list dva;
+        va_start( dva, fmt );
+        vsnprintf( dop, SCRATCH_STRING_LEN, fmt, dva );
+        va_end( dva );
+        fputs( dop, _diagfp );
+        fflush( _diagfp );
+    }
+
     if ( _r.options->withDebugText )
     {
         static char op[SCRATCH_STRING_LEN];

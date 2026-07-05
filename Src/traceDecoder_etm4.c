@@ -604,13 +604,34 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
             // -----------------------------------------------------
 
             case TRACE_GET_EXCEPTIONINFO1:
+                /* Exception information byte 0 (ETMv4 spec Fig 6-10, Pg 6-266):
+                 *   bit7 = C (continuation: 1 => a second info byte follows)
+                 *   bit6 = E1 ; bits[5:1] = TYPE[4:0] ; bit0 = E0
+                 * Only read a second byte when C is set. M-profile system
+                 * exceptions (SysTick TYPE=15, PendSV=14, etc, all < 32) fit in
+                 * TYPE[4:0] with C=0 -> single byte. Previously the decoder
+                 * always read a second byte, consuming the next packet header,
+                 * producing a garbage exception number and desyncing the stream
+                 * (e.g. SysTick decoded as exception 151 and never recognised). */
                 j->ex0 = c;
-                newState = TRACE_GET_EXCEPTIONINFO2;
+                if ( c & 0x80 )
+                {
+                    newState = TRACE_GET_EXCEPTIONINFO2;
+                }
+                else
+                {
+                    cpu->exception = ( j->ex0 >> 1 ) & 0x1f;
+                    cpu->serious = false;
+                    _stateChange( cpu, EV_CH_EX_ENTRY );
+                    newState = TRACE_IDLE;
+                }
                 break;
 
             // -----------------------------------------------------
 
             case TRACE_GET_EXCEPTIONINFO2:
+                /* Second info byte (present only when byte 0 C=1):
+                 * bits[4:0] = TYPE[9:5], bit5 = P (serious fault pending). */
                 cpu->exception = ( ( j->ex0 >> 1 ) & 0x1f ) | ( ( c & 0x1f ) << 5 );
                 cpu->serious = 0 != ( c & ( 1 << 5 ) );
                 _stateChange( cpu, EV_CH_EX_ENTRY );

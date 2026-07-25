@@ -646,18 +646,40 @@ static bool _pumpAction( struct TRACEDecoderEngine *e, struct TRACECPUState *cpu
             // -----------------------------------------------------
 
             case TRACE_GET_EXCEPTIONINFO1:
+                /* Exception information byte 0 (ETMv4 spec Fig 6-10, Pg 6-266):
+                 *   bit7 = C   (continuation: 1 => a second info byte follows)
+                 *   bit6 = E1
+                 *   bits[5:1] = TYPE[4:0]
+                 *   bit0 = E0
+                 * The BUG this fixes: the decoder used to ALWAYS read a second
+                 * byte. But for M-profile system exceptions (e.g. SysTick TYPE
+                 * =15, PendSV=14, all < 32) the TYPE fits in TYPE[4:0] and C=0,
+                 * so there is NO second byte. Reading one anyway consumed the
+                 * next packet's header, yielding a garbage exception number
+                 * (e.g. 151) and desyncing the stream -- which is why SysTick
+                 * was never recognised and the call stack got corrupted. */
                 j->ex0 = c;
-                newState = TRACE_GET_EXCEPTIONINFO2;
+                if ( c & 0x80 )        /* C set: a second info byte follows */
+                {
+                    newState = TRACE_GET_EXCEPTIONINFO2;
+                }
+                else                   /* C clear: single-byte exception, TYPE[4:0] only */
+                {
+                    cpu->exception = ( j->ex0 >> 1 ) & 0x1f;
+                    cpu->serious = false;
+                    _stateChange( cpu, EV_CH_EX_ENTRY );
+                    newState = TRACE_IDLE;
+                }
                 break;
 
             // -----------------------------------------------------
 
             case TRACE_GET_EXCEPTIONINFO2:
+                /* Second exception information byte (only present when byte 0's
+                 * C bit was set): bits[4:0] = TYPE[9:5], bit5 = P (serious
+                 * fault pending for M-profile). Combine with TYPE[4:0] from
+                 * byte 0. */
                 cpu->exception = ( ( j->ex0 >> 1 ) & 0x1f ) | ( ( c & 0x1f ) << 5 );
-                if (cpu->exception > 0b0000010111)
-                {
-                    cpu->exception += -0b1000001000 + 8;
-                }
                 cpu->serious = 0 != ( c & ( 1 << 5 ) );
                 _stateChange( cpu, EV_CH_EX_ENTRY );
 

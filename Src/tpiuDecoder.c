@@ -58,6 +58,19 @@ void TPIUDecoderInit( struct TPIUDecoder *t )
 
     t->state = TPIU_UNSYNCED;
     t->syncMonitor = 0;
+
+    /* Reset the frame assembly state too, not just state/syncMonitor. Leaving
+     * byteCount/got_lowbits/currentStream behind means a re-Init'd decoder
+     * resumes mid-frame: the first SYNCPATTERN then lands on a stale byteCount
+     * and every subsequent frame is one byte out of phase, and the stale
+     * currentStream makes pre-sync bytes look like valid stream data. Bites any
+     * caller that decodes the same source twice (orbetto's preprocess +
+     * decode passes over one file). */
+    t->byteCount = 0;
+    t->got_lowbits = false;
+    t->currentStream = 0;
+    memset( t->rxedPacket, 0, sizeof( t->rxedPacket ) );
+
     TPIUDecoderZeroStats( t );
 }
 // ====================================================================================================
